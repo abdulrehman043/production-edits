@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Greenscreen — client-side chroma key</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee;
+    --muted: #8b93a7; --accent: #22c55e; --accent-ink: #052e16;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
+  header p { margin: 0; color: var(--muted); }
+  main { display: grid; grid-template-columns: 1fr 320px; gap: 20px; padding: 20px 24px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+
+  .stage {
+    position: relative; min-height: 360px; border: 1px dashed var(--line); border-radius: 12px;
+    display: flex; align-items: center; justify-content: center; padding: 12px; overflow: hidden;
+  }
+  .stage.drag { border-color: var(--accent); background: rgba(34,197,94,.06); }
+  #out {
+    display: none; max-width: 100%; max-height: 75vh; height: auto; cursor: crosshair; border-radius: 6px;
+    background-color: #fff;
+    background-image:
+      linear-gradient(45deg, #ccc 25%, transparent 25%), linear-gradient(-45deg, #ccc 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #ccc 75%), linear-gradient(-45deg, transparent 75%, #ccc 75%);
+    background-size: 20px 20px; background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  }
+  #empty { color: var(--muted); text-align: center; max-width: 340px; }
+  .hint { position: absolute; bottom: 8px; left: 0; right: 0; text-align: center; color: var(--muted); font-size: 12px; margin: 0; display: none; }
+
+  .panel { display: flex; flex-direction: column; gap: 14px; }
+  fieldset { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px 14px; margin: 0; }
+  legend { padding: 0 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+  .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .row:first-of-type { margin-top: 4px; }
+  .slider { margin-top: 10px; }
+  .slider label { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  input[type=color] { width: 40px; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: none; padding: 2px; cursor: pointer; }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; flex: 1; }
+  button, .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    background: #222733; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; font: inherit; cursor: pointer;
+  }
+  button:hover, .btn:hover { border-color: #3a4152; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; width: 100%; }
+  button.recording { background: #ef4444; border-color: #ef4444; color: #fff; }
+  .muted { color: var(--muted); font-size: 12px; }
+  #status { margin-top: 8px; min-height: 18px; }
+  footer { padding: 0 24px 24px; color: var(--muted); font-size: 12px; }
+  /* When embedded inside the Production Edits app, the app supplies the title bar. */
+  body.embedded header { display: none; }
+</style>
+</head>
+<body>
+<script>if (window.self !== window.top || window.ReactNativeWebView) document.body.classList.add('embedded');</script>
+<header>
+  <h1>Greenscreen</h1>
+  <p>Chroma key in your browser. Your files never leave your device.</p>
+</header>
+
+<main>
+  <section class="stage" id="stage">
+    <canvas id="out"></canvas>
+    <div id="empty">Drop a green-screen video or image here,<br>or pick a source on the right.</div>
+    <p class="hint" id="hint">Click the preview to sample the key color.</p>
+  </section>
+
+  <aside class="panel">
+    <fieldset>
+      <legend>1 · Foreground</legend>
+      <div class="row">
+        <label class="btn">Open video / image
+          <input type="file" id="fgFile" accept="video/*,image/*" hidden>
+        </label>
+        <button id="webcamBtn">Webcam</button>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>2 · Key</legend>
+      <div class="row">
+        <input type="color" id="keyColor" value="#00b140">
+        <span class="muted">Or click the preview to pick</span>
+      </div>
+      <div class="slider">
+        <label for="similarity">Similarity <output id="similarityVal"></output></label>
+        <input type="range" id="similarity" min="0" max="1" step="0.005" value="0.40">
+      </div>
+      <div class="slider">
+        <label for="smoothness">Smoothness <output id="smoothnessVal"></output></label>
+        <input type="range" id="smoothness" min="0.001" max="0.5" step="0.001" value="0.08">
+      </div>
+      <div class="slider">
+        <label for="spill">Spill reduction <output id="spillVal"></output></label>
+        <input type="range" id="spill" min="0.001" max="0.5" step="0.001" value="0.10">
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="showMatte"> Show matte (white = kept)</label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>3 · Background</legend>
+      <div class="row">
+        <select id="bgMode">
+          <option value="color">Solid color</option>
+          <option value="media">Image / video</option>
+          <option value="transparent">Transparent</option>
+        </select>
+        <input type="color" id="bgColor" value="#1e3a8a">
+      </div>
+      <div class="row" id="bgFileRow" hidden>
+        <label class="btn">Choose background
+          <input type="file" id="bgFile" accept="video/*,image/*" hidden>
+        </label>
+        <span class="muted" id="bgName"></span>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>4 · Export</legend>
+      <button class="primary" id="exportBtn" disabled>Export</button>
+      <div class="muted" id="status"></div>
+    </fieldset>
+  </aside>
+</main>
+
+<footer>
+  Video export records in real time. Keep this tab in the foreground until it finishes.
+</footer>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- WebGL setup ----------
+  const canvas = $('out');
+  const gl = canvas.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true, alpha: true });
+  if (!gl) {
+    $('empty').textContent = 'WebGL is not available in this browser.';
+    return;
+  }
+
+  const VERT = `
+    attribute vec2 a_pos;
+    varying vec2 v_uv;
+    void main() {
+      v_uv = (a_pos + 1.0) * 0.5;
+      gl_Position = vec4(a_pos, 0.0, 1.0);
+    }`;
+
+  // Chroma key in YCbCr space (same idea as OBS's chroma key filter):
+  // distance in the CbCr plane ignores brightness, so shadows on the screen still key out.
+  const FRAG = `
+    precision mediump float;
+    varying vec2 v_uv;
+    uniform sampler2D u_fg;
+    uniform sampler2D u_bg;
+    uniform vec3  u_key;
+    uniform float u_similarity;
+    uniform float u_smoothness;
+    uniform float u_spill;
+    uniform int   u_bgMode;      // 0 = color, 1 = texture, 2 = transparent
+    uniform vec3  u_bgColor;
+    uniform vec2  u_bgScale;
+    uniform vec2  u_bgOffset;
+    uniform bool  u_showMatte;
+
+    vec2 cbcr(vec3 c) {
+      return vec2(
+        0.5 - 0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b,
+        0.5 + 0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b
+      );
+    }
+
+    void main() {
+      vec4 fg = texture2D(u_fg, v_uv);
+      float d = distance(cbcr(fg.rgb), cbcr(u_key));
+      float base = d - u_similarity;
+
+      // Alpha matte: 0 near the key color, ramps to 1 over 'smoothness'.
+      float alpha = pow(clamp(base / u_smoothness, 0.0, 1.0), 1.5);
+
+      // Despill: desaturate pixels that are still close-ish to the key color.
+      float spillAmt = pow(clamp(base / u_spill, 0.0, 1.0), 1.5);
+      float lum = dot(fg.rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 col = mix(vec3(lum), fg.rgb, spillAmt);
+
+      if (u_showMatte) { gl_FragColor = vec4(vec3(alpha), 1.0); return; }
+      if (u_bgMode == 2) { gl_FragColor = vec4(col, alpha); return; }
+
+      vec3 bg = u_bgColor;
+      if (u_bgMode == 1) bg = texture2D(u_bg, v_uv * u_bgScale + u_bgOffset).rgb;
+
+      gl_FragColor = vec4(mix(bg, col, alpha), 1.0);
+    }`;
+
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'a_pos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const U = {};
+  ['u_fg', 'u_bg', 'u_key', 'u_similarity', 'u_smoothness', 'u_spill', 'u_bgMode',
+   'u_bgColor', 'u_bgScale', 'u_bgOffset', 'u_showMatte']
+    .forEach((n) => (U[n] = gl.getUniformLocation(prog, n)));
+  gl.uniform1i(U.u_fg, 0);
+  gl.uniform1i(U.u_bg, 1);
+
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+  function makeTexture(unit) {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    // Non-power-of-two safe settings
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    return t;
+  }
+  const fgTex = makeTexture(0);
+  const bgTex = makeTexture(1);
+
+  function upload(tex, unit, source) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  }
+
+  // ---------- State ----------
+  const fgVideo = document.createElement('video');
+  fgVideo.muted = true; fgVideo.loop = true; fgVideo.playsInline = true;
+  const bgVideo = document.createElement('video');
+  bgVideo.muted = true; bgVideo.loop = true; bgVideo.playsInline = true;
+
+  const state = {
+    fgKind: null,   // 'image' | 'video' | 'webcam'
+    fgEl: null,
+    fgDirty: false,
+    fgUrl: null,
+    bgKind: null,   // 'image' | 'video'
+    bgEl: null,
+    bgW: 1, bgH: 1,
+    bgDirty: false,
+    bgUrl: null,
+    recorder: null,
+  };
+
+  const hexToRgb = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  };
+  const toHex = (r, g, b) => '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+
+  // ---------- Foreground ----------
+  function setForeground(kind, el, w, h) {
+    state.fgKind = kind;
+    state.fgEl = el;
+    state.fgDirty = true;
+    canvas.width = w;
+    canvas.height = h;
+    gl.viewport(0, 0, w, h);
+    canvas.style.display = 'block';
+    $('empty').style.display = 'none';
+    $('hint').style.display = 'block';
+    updateExportButton();
+    setStatus(`${w}×${h}`);
+  }
+
+  function loadForeground(file) {
+    if (!file || state.recorder) return;
+    stopWebcam();
+    if (state.fgUrl) URL.revokeObjectURL(state.fgUrl);
+    state.fgUrl = URL.createObjectURL(file);
+
+    if (file.type.startsWith('image/')) {
+      fgVideo.pause();
+      const img = new Image();
+      img.onload = () => setForeground('image', img, img.naturalWidth, img.naturalHeight);
+      img.onerror = () => setStatus('Could not load that image.');
+      img.src = state.fgUrl;
+    } else {
+      fgVideo.srcObject = null;
+      fgVideo.src = state.fgUrl;
+      fgVideo.onloadedmetadata = () => {
+        setForeground('video', fgVideo, fgVideo.videoWidth, fgVideo.videoHeight);
+        fgVideo.play().catch(() => {});
+      };
+      fgVideo.onerror = () => setStatus('This browser cannot play that video format.');
+    }
+  }
+
+  async function startWebcam() {
+    if (state.recorder) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+      });
+      fgVideo.removeAttribute('src');
+      fgVideo.srcObject = stream;
+      await fgVideo.play();
+      setForeground('webcam', fgVideo, fgVideo.videoWidth, fgVideo.videoHeight);
+    } catch (e) {
+      setStatus('Webcam unavailable: ' + e.message);
+    }
+  }
+
+  function stopWebcam() {
+    if (fgVideo.srcObject) {
+      fgVideo.srcObject.getTracks().forEach((t) => t.stop());
+      fgVideo.srcObject = null;
+    }
+  }
+
+  // ---------- Background ----------
+  function loadBackground(file) {
+    if (!file) return;
+    if (state.bgUrl) URL.revokeObjectURL(state.bgUrl);
+    state.bgUrl = URL.createObjectURL(file);
+    $('bgName').textContent = file.name;
+
+    if (file.type.startsWith('image/')) {
+      bgVideo.pause();
+      const img = new Image();
+      img.onload = () => {
+        state.bgKind = 'image'; state.bgEl = img;
+        state.bgW = img.naturalWidth; state.bgH = img.naturalHeight;
+        state.bgDirty = true;
+      };
+      img.src = state.bgUrl;
+    } else {
+      bgVideo.src = state.bgUrl;
+      bgVideo.onloadedmetadata = () => {
+        state.bgKind = 'video'; state.bgEl = bgVideo;
+        state.bgW = bgVideo.videoWidth; state.bgH = bgVideo.videoHeight;
+        bgVideo.play().catch(() => {});
+      };
+    }
+  }
+
+  // "cover" fit: fill the frame, crop overflow, keep aspect ratio
+  function bgFit() {
+    const out = canvas.width / canvas.height;
+    const bg = state.bgW / state.bgH;
+    if (bg > out) {
+      const s = out / bg;
+      return { scale: [s, 1], offset: [(1 - s) / 2, 0] };
+    }
+    const s = bg / out;
+    return { scale: [1, s], offset: [0, (1 - s) / 2] };
+  }
+
+  // ---------- Render loop ----------
+  function render() {
+    requestAnimationFrame(render);
+    if (!state.fgKind) return;
+
+    if (state.fgKind === 'image') {
+      if (state.fgDirty) { upload(fgTex, 0, state.fgEl); state.fgDirty = false; }
+    } else {
+      if (fgVideo.readyState < 2) return;
+      upload(fgTex, 0, fgVideo);
+    }
+
+    const modeName = $('bgMode').value;
+    let mode = 0;
+    if (modeName === 'transparent') mode = 2;
+    else if (modeName === 'media' && state.bgKind) {
+      mode = 1;
+      if (state.bgKind === 'video') {
+        if (bgVideo.readyState >= 2) upload(bgTex, 1, bgVideo);
+      } else if (state.bgDirty) {
+        upload(bgTex, 1, state.bgEl);
+        state.bgDirty = false;
+      }
+      const fit = bgFit();
+      gl.uniform2fv(U.u_bgScale, fit.scale);
+      gl.uniform2fv(U.u_bgOffset, fit.offset);
+    }
+
+    gl.uniform3fv(U.u_key, hexToRgb($('keyColor').value));
+    gl.uniform1f(U.u_similarity, +$('similarity').value);
+    gl.uniform1f(U.u_smoothness, +$('smoothness').value);
+    gl.uniform1f(U.u_spill, +$('spill').value);
+    gl.uniform1i(U.u_bgMode, mode);
+    gl.uniform3fv(U.u_bgColor, hexToRgb($('bgColor').value));
+    gl.uniform1i(U.u_showMatte, $('showMatte').checked ? 1 : 0);
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  requestAnimationFrame(render);
+
+  // ---------- Color picking ----------
+  const pickCanvas = document.createElement('canvas');
+  const pctx = pickCanvas.getContext('2d', { willReadFrequently: true });
+
+  canvas.addEventListener('click', (e) => {
+    if (!state.fgEl) return;
+    const W = canvas.width, H = canvas.height;
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor(((e.clientX - rect.left) / rect.width) * W);
+    const y = Math.floor(((e.clientY - rect.top) / rect.height) * H);
+
+    pickCanvas.width = W; pickCanvas.height = H;
+    pctx.drawImage(state.fgEl, 0, 0, W, H);
+
+    // Average a 5×5 patch so a single noisy pixel doesn't throw off the key
+    const sx = Math.min(Math.max(x - 2, 0), Math.max(W - 5, 0));
+    const sy = Math.min(Math.max(y - 2, 0), Math.max(H - 5, 0));
+    const d = pctx.getImageData(sx, sy, 5, 5).data;
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+    $('keyColor').value = toHex(Math.round(r / n), Math.round(g / n), Math.round(b / n));
+  });
+
+  // ---------- Export ----------
+  function pickMimeType() {
+    const candidates = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+    ];
+    return candidates.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+  }
+
+  // Route the video's audio into the recording. createMediaElementSource can only be
+  // called once per element, so the graph is built on first use and reused.
+  let audioCtx = null, audioDest = null;
+  function getAudioTrack() {
+    try {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = audioCtx.createMediaElementSource(fgVideo);
+        audioDest = audioCtx.createMediaStreamDestination();
+        src.connect(audioDest);
+      }
+      audioCtx.resume();
+      return audioDest.stream.getAudioTracks()[0] || null;
+    } catch (e) {
+      console.warn('Audio capture unavailable:', e);
+      return null;
+    }
+  }
+
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  async function exportOutput() {
+    if (!state.fgKind) return;
+
+    if (state.fgKind === 'image') {
+      canvas.toBlob((b) => download(b, 'greenscreen.png'), 'image/png');
+      return;
+    }
+
+    if (state.recorder) { state.recorder.stop(); return; }
+
+    if (!window.MediaRecorder) { setStatus('Recording is not supported in this browser.'); return; }
+
+    const mime = pickMimeType();
+    const stream = canvas.captureStream(30);
+    if (state.fgKind === 'video') {
+      const audio = getAudioTrack();
+      if (audio) stream.addTrack(audio);
+    }
+
+    const opts = { videoBitsPerSecond: 8_000_000 };
+    if (mime) opts.mimeType = mime;
+    const rec = new MediaRecorder(stream, opts);
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.onstop = () => {
+      const type = rec.mimeType || mime || 'video/webm';
+      const ext = type.includes('mp4') ? 'mp4' : 'webm';
+      download(new Blob(chunks, { type }), 'greenscreen.' + ext);
+      stream.getVideoTracks().forEach((t) => t.stop());
+      state.recorder = null;
+      fgVideo.onended = null;
+      fgVideo.ontimeupdate = null;
+      if (state.fgKind === 'video') {
+        fgVideo.loop = true;
+        fgVideo.muted = true;
+        fgVideo.play().catch(() => {});
+      }
+      setInputsDisabled(false);
+      updateExportButton();
+      setStatus('Saved ' + ext.toUpperCase() + '.');
+    };
+
+    state.recorder = rec;
+    setInputsDisabled(true);
+
+    if (state.fgKind === 'video') {
+      fgVideo.pause();
+      fgVideo.loop = false;
+      fgVideo.muted = false; // must be unmuted for audio to reach the recorder (it isn't routed to speakers)
+      await new Promise((res) => {
+        fgVideo.addEventListener('seeked', res, { once: true });
+        fgVideo.currentTime = 0;
+        setTimeout(res, 500);
+      });
+      fgVideo.onended = () => state.recorder && state.recorder.stop();
+      fgVideo.ontimeupdate = () => {
+        const pct = fgVideo.duration ? Math.round((fgVideo.currentTime / fgVideo.duration) * 100) : 0;
+        setStatus(`Recording… ${pct}%`);
+      };
+      rec.start(1000);
+      fgVideo.play().catch(() => {});
+    } else {
+      rec.start(1000);
+      setStatus('Recording webcam…');
+    }
+    updateExportButton();
+  }
+
+  // ---------- UI wiring ----------
+  function setStatus(msg) { $('status').textContent = msg; }
+
+  function setInputsDisabled(v) {
+    $('fgFile').disabled = v;
+    $('webcamBtn').disabled = v;
+  }
+
+  function updateExportButton() {
+    const btn = $('exportBtn');
+    btn.disabled = !state.fgKind;
+    btn.classList.toggle('recording', !!state.recorder);
+    if (state.recorder) {
+      btn.textContent = state.fgKind === 'webcam' ? 'Stop & save' : 'Stop early & save';
+    } else if (state.fgKind === 'image') {
+      btn.textContent = 'Download PNG';
+    } else if (state.fgKind === 'webcam') {
+      btn.textContent = 'Start recording';
+    } else {
+      btn.textContent = 'Export video';
+    }
+  }
+
+  ['similarity', 'smoothness', 'spill'].forEach((id) => {
+    const input = $(id), out = $(id + 'Val');
+    const sync = () => (out.textContent = (+input.value).toFixed(3));
+    input.addEventListener('input', sync);
+    sync();
+  });
+
+  $('fgFile').addEventListener('change', (e) => { loadForeground(e.target.files[0]); e.target.value = ''; });
+  $('bgFile').addEventListener('change', (e) => { loadBackground(e.target.files[0]); e.target.value = ''; });
+  $('webcamBtn').addEventListener('click', startWebcam);
+  $('exportBtn').addEventListener('click', exportOutput);
+  $('bgMode').addEventListener('change', () => {
+    const m = $('bgMode').value;
+    $('bgFileRow').hidden = m !== 'media';
+    $('bgColor').style.visibility = m === 'color' ? 'visible' : 'hidden';
+    if (m === 'transparent' && state.fgKind && state.fgKind !== 'image') {
+      setStatus('Tip: transparency is kept in PNG export; most browsers flatten it when recording video.');
+    }
+  });
+
+  const stage = $('stage');
+  stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('drag'); });
+  stage.addEventListener('dragleave', () => stage.classList.remove('drag'));
+  stage.addEventListener('drop', (e) => {
+    e.preventDefault();
+    stage.classList.remove('drag');
+    loadForeground(e.dataTransfer.files[0]);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "production_edits",
-    "slug": "production_edits",
+    "name": "Production Edits",
+    "slug": "production-edits",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true
     },
@@ -19,7 +19,17 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "output": "static",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "scheme": "productionedits",
+    "experiments": {
+      "baseUrl": "/production-edits",
+      "typedRoutes": false
     }
   }
 }
